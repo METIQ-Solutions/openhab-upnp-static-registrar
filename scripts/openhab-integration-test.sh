@@ -35,9 +35,11 @@ OH=upnp-registrar-it-openhab
 FIX=upnp-registrar-it-fixture
 FIXTURE_IMAGE=${FIXTURE_IMAGE:-python:3.12-alpine}
 CURL_IMAGE=${CURL_IMAGE:-curlimages/curl:latest}
-BOOT_TIMEOUT=${BOOT_TIMEOUT:-900}
-ACTIVATE_TIMEOUT=${ACTIVATE_TIMEOUT:-420}
-JUPNP_TIMEOUT=${JUPNP_TIMEOUT:-300}
+
+BOOT_TIMEOUT=${BOOT_TIMEOUT:-600}
+JUPNP_TIMEOUT=${JUPNP_TIMEOUT:-240}
+ACTIVATE_TIMEOUT=${ACTIVATE_TIMEOUT:-240}
+CONSOLE_TIMEOUT=${CONSOLE_TIMEOUT:-45}
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 REPO_DIR=$(cd "${SCRIPT_DIR}/.." && pwd)
@@ -46,7 +48,6 @@ FAILURES=0
 LOG="${BASE}/userdata/logs/openhab.log"
 
 cleanup() {
-  # Keep the openHAB log for inspection before the throw-away home is deleted.
   if [ -f "${LOG}" ]; then
     mkdir -p "${REPO_DIR}/target"
     cp "${LOG}" "${REPO_DIR}/target/integration-openhab.log" 2>/dev/null || true
@@ -80,31 +81,37 @@ wait_for_log() { # pattern timeout description
   return 0
 }
 
-console() { # one Karaf console command
-  ${DOCKER} exec "${OH}" /openhab/runtime/bin/client -u openhab -p habopen "$1" 2>&1 || true
-}
-
-wait_for_jupnp() { # timeout description
-  local timeout=$1 description=$2 waited=0
+wait_for_file() { # path timeout description
+  local path=$1 timeout=$2 description=$3 waited=0
   while [ "${waited}" -lt "${timeout}" ]; do
-    if console "bundle:list -t 1000" | grep -qi "jupnp"; then
+    if [ -f "${path}" ]; then
       pass "${description} (after ${waited}s)"
       return 0
     fi
     sleep 5
     waited=$((waited + 5))
   done
-  fail "${description} (JUPnP did not appear within ${timeout}s)"
+  fail "${description} (timed out after ${timeout}s)"
   return 0
 }
 
-print_state() { # label
-  echo "--- $1: our bundle"
-  console "bundle:list -t 1000" | grep -i "static UPnP registrar" || echo "(bundle not installed)"
-  echo "--- $1: our component"
-  console "scr:list" | grep -i "upnp.registrar" || echo "(no component)"
-  echo "--- $1: JUPnP"
-  console "bundle:list -t 1000" | grep -i "jupnp" || echo "(JUPnP not installed)"
+# The Karaf client can block forever if the console is not ready, so bound every call
+# and never let it read the terminal.
+console() {
+  timeout "${CONSOLE_TIMEOUT}" ${DOCKER} exec "${OH}" \
+    /openhab/runtime/bin/client -u openhab -p habopen "$1" < /dev/null 2>&1 || true
+}
+
+jupnp_installed() { [ -f "${BASE}/userdata/etc/org.jupnp.cfg" ]; }
+
+ensure_jupnp() { # description
+  local description=$1
+  wait_for_file "${BASE}/userdata/etc/org.jupnp.cfg" "${JUPNP_TIMEOUT}" "${description}"
+  if ! jupnp_installed; then
+    step "JUPnP missing: installing the upnpcontrol binding through the console"
+    console "feature:install openhab-binding-upnpcontrol" | tail -5
+    wait_for_file "${BASE}/userdata/etc/org.jupnp.cfg" "${JUPNP_TIMEOUT}" "${description} (after explicit install)"
+  fi
 }
 
 stat_counter() { # fixture stats, key -> numeric value of the first matching counter
@@ -115,6 +122,18 @@ fixture_stats() {
   ${DOCKER} run --rm --network "${NET}" "${CURL_IMAGE}" -sf "http://${FIX}:8080/_stats" 2>/dev/null || true
 }
 
+diagnostics() { # label
+  # scr:list is threshold-free and shows the owning bundle, unlike bundle:list.
+  echo "--- $1: components (ours and JUPnP)"
+  console "scr:list" | grep -iE "upnp\.registrar|jupnp" || echo "(no matching component)"
+  echo "--- $1: addons directory"
+  ls -la "${BASE}/addons" 2>/dev/null || true
+  echo "--- $1: configured services"
+  ls -la "${BASE}/conf/services" 2>/dev/null || true
+  echo "--- $1: last log lines"
+  tail -25 "${LOG}" 2>/dev/null || true
+}
+
 command -v "${DOCKER}" >/dev/null 2>&1 || { echo "docker is required" >&2; exit 2; }
 [ -f "${BUNDLE}" ] || { echo "bundle not found: ${BUNDLE}" >&2; exit 2; }
 
@@ -122,7 +141,6 @@ step "preparing a throw-away openHAB home"
 mkdir -p "${BASE}/conf/services" "${BASE}/conf/things" "${BASE}/addons" "${BASE}/userdata"
 chmod -R 0777 "${BASE}"
 
-# A standard binding that pulls JUPnP in, installed the normal way at boot.
 cat > "${BASE}/conf/services/addons.cfg" <<'CFG'
 package =
 binding = upnpcontrol
@@ -155,7 +173,6 @@ if ${DOCKER} logs "${FIX}" 2>&1 | grep -q "fixture listening"; then
   pass "fixture is serving the descriptor"
 else
   fail "fixture did not start"
-  echo "--- fixture log"
   ${DOCKER} logs "${FIX}" 2>&1 || true
   exit 1
 fi
@@ -169,8 +186,9 @@ ${DOCKER} run -d --name "${OH}" --network "${NET}" \
 
 step "waiting for the first boot (max ${BOOT_TIMEOUT}s)"
 wait_for_log "Rule engine started" "${BOOT_TIMEOUT}" "openHAB started"
-wait_for_jupnp "${JUPNP_TIMEOUT}" "JUPnP is available (the binding pulled it in)"
-print_state "first boot"
+
+step "making sure a UPnP transport is available"
+ensure_jupnp "JUPnP is available"
 
 step "enabling INFO logging for the registrar (openHAB's root logger is WARN)"
 LOG4J2="${BASE}/userdata/etc/log4j2.xml"
@@ -179,11 +197,9 @@ if [ ! -f "${LOG4J2}" ]; then
 elif grep -q "${PID}" "${LOG4J2}"; then
   pass "logger already configured"
 else
-  # userdata is owned by the container uid, so editing it needs root on the host.
-  if ${SUDO} sed -i "s#</Loggers>#  <Logger level=\"INFO\" name=\"${PID}\"/>\n    </Loggers>#" "${LOG4J2}" 2>/dev/null \
-     || sed -i "s#</Loggers>#  <Logger level=\"INFO\" name=\"${PID}\"/>\n    </Loggers>#" "${LOG4J2}" 2>/dev/null; then
-    :
-  fi
+  ${SUDO} sed -i "s#</Loggers>#  <Logger level=\"INFO\" name=\"${PID}\"/>\n    </Loggers>#" "${LOG4J2}" 2>/dev/null \
+    || sed -i "s#</Loggers>#  <Logger level=\"INFO\" name=\"${PID}\"/>\n    </Loggers>#" "${LOG4J2}" 2>/dev/null \
+    || true
   if grep -q "${PID}" "${LOG4J2}"; then
     pass "logger enabled"
   else
@@ -195,7 +211,7 @@ step "restarting the container (documented install step, and the recovery check)
 ${DOCKER} restart "${OH}" >/dev/null
 sleep 10
 wait_for_log "Rule engine started" "${BOOT_TIMEOUT}" "openHAB restarted"
-wait_for_jupnp "${JUPNP_TIMEOUT}" "JUPnP is available after the restart"
+wait_for_file "${BASE}/userdata/etc/org.jupnp.cfg" "${JUPNP_TIMEOUT}" "JUPnP is available after the restart"
 
 step "asserting activation and registration"
 wait_for_log "Static UPnP registrar started with 1 device(s)" "${ACTIVATE_TIMEOUT}" \
@@ -203,7 +219,12 @@ wait_for_log "Static UPnP registrar started with 1 device(s)" "${ACTIVATE_TIMEOU
 wait_for_log "Registering static UPnP device ${UDN}" "${ACTIVATE_TIMEOUT}" \
   "device registered from the configured descriptor URL"
 check_contains "Static UPnP device ${UDN} is available at" "device reported available"
-print_state "after restart"
+
+if grep -qa "Could not resolve module: ${PID}" "${LOG}"; then
+  fail "the bundle did not resolve"
+else
+  pass "bundle resolved"
+fi
 
 step "asserting the fixture really served our registration"
 STATS=$(fixture_stats)
@@ -212,7 +233,7 @@ FETCHES=$(stat_counter "${STATS}" descriptor)
 if [ -n "${FETCHES}" ] && [ "${FETCHES}" -ge 1 ]; then
   pass "descriptor fetched ${FETCHES}x from the fixture (no SSDP could have done it)"
 else
-  fail "the fixture was never contacted (${STATS})"
+  fail "the fixture was never contacted"
 fi
 
 step "waiting one renewal window (refreshIntervalSeconds=20, registryTtlSeconds=60)"
@@ -241,6 +262,11 @@ echo "--- registrar log lines"
 grep -a -i "upnp.registrar\|Static UPnP" "${LOG}" | tail -20 || true
 echo "--- container status"
 ${DOCKER} ps --filter "name=${OH}" --format '{{.Names}} {{.Status}}'
+
+if [ "${FAILURES}" -ne 0 ]; then
+  step "diagnostics"
+  diagnostics "end of run"
+fi
 
 printf '\n'
 if [ "${FAILURES}" -eq 0 ]; then
