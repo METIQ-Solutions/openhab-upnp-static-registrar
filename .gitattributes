@@ -1,0 +1,11 @@
+# Normalise line endings in the repository; Windows checkouts may use CRLF.
+* text=auto eol=lf
+
+# Shell scripts and the Maven wrapper must keep LF so they run on Linux and macOS.
+*.sh   text eol=lf
+mvnw   text eol=lf
+
+# Binary artefacts must never be normalised.
+*.jar  binary
+*.png  binary
+*.zip  binary

@@ -1,0 +1,30 @@
+openHAB static UPnP registrar
+Copyright (c) METIQ Solutions and contributors
+
+This product is licensed under the Eclipse Public License 2.0. The full license
+text is in LICENSE.
+
+Third-party software referenced at RUNTIME but NOT distributed in the bundle
+The extension imports these as OSGi packages; openHAB provides them.
+
+  jUPnP (org.jupnp:org.jupnp)
+  Copyright (c) the jUPnP project and contributors
+  Common Development and Distribution License 1.0 (CDDL-1.0)
+  https://github.com/jupnp/jupnp
+
+  SLF4J (org.slf4j:slf4j-api)
+  Copyright (c) QOS.ch
+  MIT License
+  https://www.slf4j.org
+
+Third-party software used ONLY for building and testing, NOT distributed
+
+  JUnit 5                      Eclipse Public License 2.0
+  Mockito                      MIT License
+  SLF4J Simple                 MIT License
+  Eclipse Jetty 9.4            EPL-2.0 OR Apache-2.0
+  Java Servlet API 4.0         CDDL-1.0 OR GPL-2.0-with-Classpath-Exception
+
+No third-party source code has been copied into this repository, and no
+third-party artifact is embedded in the released JAR. A build-time check
+(BundleLayoutTest) fails the build if that ever changes.

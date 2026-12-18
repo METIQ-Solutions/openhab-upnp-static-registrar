@@ -1,0 +1,10 @@
+target/
+*.class
+*.jar
+!examples/*.example
+
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

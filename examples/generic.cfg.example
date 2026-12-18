@@ -1,0 +1,25 @@
+# Static UPnP registrar - generic UPnP example
+#
+# Install as: $OPENHAB_CONF/services/com.metiq.openhab.upnp.registrar.cfg
+#
+# Nothing here is vendor specific. Any device that serves a UPnP device
+# description with a <UDN> can be registered.
+#
+# Find the descriptor URL: it is the LOCATION header of the device's SSDP
+# response, or you can try http://<ip>/rootDesc.xml and
+# http://<ip>:49152/description.xml.
+
+# A MediaRenderer with a UUID-style UDN (the uuid: prefix is optional).
+devices=uuid:2fac1234-31f8-11b4-a222-08002b34c003|http://192.0.2.20:49152/description.xml
+
+# A device whose UDN is a plain identifier.
+devices=MY-DEVICE-0001|http://192.0.2.21/rootDesc.xml
+
+# Defaults are fine for most networks; shown here for reference.
+refreshIntervalSeconds=300
+registryTtlSeconds=1800
+maxBackoffSeconds=900
+failureThreshold=2
+connectTimeoutMillis=5000
+readTimeoutMillis=10000
+maxDescriptorBytes=1048576

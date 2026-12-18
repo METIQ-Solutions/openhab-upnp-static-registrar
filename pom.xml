@@ -1,0 +1,265 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <!--
+    Static UPnP registrar for openHAB.
+
+    The bundle is deliberately additive: it only consumes the JUPnP service that openHAB already
+    runs and registers operator-configured devices in it. It does not patch openHAB or JUPnP and
+    starts no listener of its own.
+
+    Every dependency below is "provided" or "test": the resulting JAR carries our classes and
+    nothing else. openHAB supplies JUPnP and slf4j at runtime; re-bundling them would create a
+    second UPnP stack and a second registry.
+  -->
+  <groupId>com.metiq.openhab</groupId>
+  <artifactId>openhab-upnp-static-registrar</artifactId>
+  <version>1.1.0</version>
+  <packaging>jar</packaging>
+
+  <name>openHAB static UPnP registrar</name>
+  <description>Registers operator-configured UPnP devices in openHAB's JUPnP registry when SSDP
+    multicast cannot reach them across a routed network boundary.</description>
+  <url>https://github.com/METIQ-Solutions/openhab-upnp-static-registrar</url>
+
+  <licenses>
+    <license>
+      <name>Eclipse Public License 2.0</name>
+      <url>https://www.eclipse.org/legal/epl-2.0/</url>
+      <distribution>repo</distribution>
+    </license>
+  </licenses>
+
+  <developers>
+    <developer>
+      <id>metiq-solutions</id>
+      <name>METIQ Solutions</name>
+      <url>https://github.com/METIQ-Solutions</url>
+    </developer>
+  </developers>
+
+  <scm>
+    <connection>scm:git:https://github.com/METIQ-Solutions/openhab-upnp-static-registrar.git</connection>
+    <developerConnection>scm:git:ssh://git@github.com/METIQ-Solutions/openhab-upnp-static-registrar.git</developerConnection>
+    <url>https://github.com/METIQ-Solutions/openhab-upnp-static-registrar</url>
+    <tag>HEAD</tag>
+  </scm>
+
+  <issueManagement>
+    <system>GitHub</system>
+    <url>https://github.com/METIQ-Solutions/openhab-upnp-static-registrar/issues</url>
+  </issueManagement>
+
+  <properties>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+    <maven.compiler.release>21</maven.compiler.release>
+
+    <!-- Fixed timestamp: two builds of the same source produce byte-identical output. -->
+    <project.build.outputTimestamp>2026-01-01T00:00:00Z</project.build.outputTimestamp>
+
+    <!-- Pinned compile/runtime contract. openHAB 5.2.4 ships exactly this JUPnP version.
+         See docs/implementation.md and docs/usage.md (supported versions). -->
+    <jupnp.version>3.0.4</jupnp.version>
+    <slf4j.version>2.0.13</slf4j.version>
+
+    <junit.version>5.10.2</junit.version>
+    <mockito.version>5.18.0</mockito.version>
+
+    <bnd.plugin.version>7.1.0</bnd.plugin.version>
+    <jar.plugin.version>3.4.1</jar.plugin.version>
+    <surefire.plugin.version>3.2.5</surefire.plugin.version>
+    <compiler.plugin.version>3.13.0</compiler.plugin.version>
+    <enforcer.plugin.version>3.4.1</enforcer.plugin.version>
+    <source.plugin.version>3.3.1</source.plugin.version>
+    <clean.plugin.version>3.2.0</clean.plugin.version>
+    <install.plugin.version>3.1.1</install.plugin.version>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.jupnp</groupId>
+      <artifactId>org.jupnp</artifactId>
+      <version>${jupnp.version}</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.osgi</groupId>
+      <artifactId>org.osgi.service.component.annotations</artifactId>
+      <version>1.5.1</version>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+      <version>${slf4j.version}</version>
+      <scope>provided</scope>
+    </dependency>
+
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <version>${junit.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.mockito</groupId>
+      <artifactId>mockito-core</artifactId>
+      <version>${mockito.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-simple</artifactId>
+      <version>${slf4j.version}</version>
+      <scope>test</scope>
+    </dependency>
+
+    <!-- JUPnP 3.0.4 ships only the Jetty transport, and its Jetty/servlet imports are optional
+         in the library POM. The integration test runs a real UpnpServiceImpl, so the servlet
+         container it binds has to be on the test classpath. Test scope only: nothing of this
+         reaches the bundle. -->
+    <dependency>
+      <groupId>javax.servlet</groupId>
+      <artifactId>javax.servlet-api</artifactId>
+      <version>4.0.1</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.eclipse.jetty</groupId>
+      <artifactId>jetty-server</artifactId>
+      <version>9.4.53.v20231009</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.eclipse.jetty</groupId>
+      <artifactId>jetty-servlet</artifactId>
+      <version>9.4.53.v20231009</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.eclipse.jetty</groupId>
+      <artifactId>jetty-client</artifactId>
+      <version>9.4.53.v20231009</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-enforcer-plugin</artifactId>
+        <version>${enforcer.plugin.version}</version>
+        <executions>
+          <execution>
+            <id>enforce-toolchain</id>
+            <goals>
+              <goal>enforce</goal>
+            </goals>
+            <configuration>
+              <rules>
+                <requireJavaVersion>
+                  <version>[21,)</version>
+                </requireJavaVersion>
+                <requireMavenVersion>
+                  <version>[3.9,)</version>
+                </requireMavenVersion>
+              </rules>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>${compiler.plugin.version}</version>
+      </plugin>
+
+      <!-- Generates the OSGi manifest, the Declarative Services descriptors and the metatype
+           from the annotations, and enforces the import contract below. -->
+      <plugin>
+        <groupId>biz.aQute.bnd</groupId>
+        <artifactId>bnd-maven-plugin</artifactId>
+        <version>${bnd.plugin.version}</version>
+        <executions>
+          <execution>
+            <goals>
+              <goal>bnd-process</goal>
+            </goals>
+          </execution>
+        </executions>
+        <configuration>
+          <bnd><![CDATA[
+Bundle-SymbolicName: com.metiq.openhab.upnp.registrar
+Bundle-Name: openHAB static UPnP registrar
+Bundle-Version: ${project.version}
+Bundle-Vendor: METIQ Solutions
+Bundle-Description: Registers operator-configured UPnP devices in openHAB's JUPnP registry when SSDP multicast cannot reach them.
+Bundle-License: EPL-2.0
+Bundle-Category: integration
+-dsannotations: *
+-noextraheaders: true
+-exportcontents: !*
+Import-Package: \
+ org.jupnp;version="[3.0,5)",\
+ org.jupnp.model;version="[3.0,5)",\
+ org.jupnp.model.meta;version="[3.0,5)",\
+ org.jupnp.model.types;version="[3.0,5)",\
+ org.jupnp.protocol;version="[3.0,5)",\
+ org.jupnp.registry;version="[3.0,5)",\
+ org.slf4j;version="[2.0,3)",\
+ *
+          ]]></bnd>
+        </configuration>
+      </plugin>
+
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <version>${jar.plugin.version}</version>
+        <configuration>
+          <archive>
+            <manifestFile>${project.build.outputDirectory}/META-INF/MANIFEST.MF</manifestFile>
+          </archive>
+        </configuration>
+      </plugin>
+
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>${surefire.plugin.version}</version>
+      </plugin>
+
+      <!-- Sources JAR: attached to every release so the artifact can be audited. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-source-plugin</artifactId>
+        <version>${source.plugin.version}</version>
+        <executions>
+          <execution>
+            <id>attach-sources</id>
+            <goals>
+              <goal>jar-no-fork</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-clean-plugin</artifactId>
+        <version>${clean.plugin.version}</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-install-plugin</artifactId>
+        <version>${install.plugin.version}</version>
+      </plugin>
+    </plugins>
+  </build>
+</project>

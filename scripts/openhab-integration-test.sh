@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+#
+# Fresh-instance integration test.
+#
+# Boots a throw-away openHAB container and a local UPnP device fixture, installs the
+# built bundle exactly the way the documentation tells a user to install it (jar in
+# `addons/`, configuration file in `conf/services/`), and asserts that the bundle
+# activates by itself, fetches the fixture's descriptor and registers the device in
+# openHAB's JUPnP registry. It then restarts the container and asserts that everything
+# comes back without any manual step.
+#
+# Nothing is exposed on the host: both containers share a private docker network, so
+# the script can run on a CI runner next to other builds.
+#
+# Requirements: docker, curl.
+# Usage: scripts/openhab-integration-test.sh <bundle.jar> [openhab-image]
+
+set -euo pipefail
+
+BUNDLE=${1:?usage: openhab-integration-test.sh <bundle.jar> [openhab-image]}
+IMAGE=${2:-openhab/openhab:5.2.4}
+DOCKER=${DOCKER:-docker}
+
+UDN=FIXTURE-DEVICE-0001
+PID=com.metiq.openhab.upnp.registrar
+NET=upnp-registrar-it
+OH=upnp-registrar-it-openhab
+FIX=upnp-registrar-it-fixture
+FIXTURE_IMAGE=${FIXTURE_IMAGE:-python:3.12-alpine}
+CURL_IMAGE=${CURL_IMAGE:-curlimages/curl:latest}
+BOOT_TIMEOUT=${BOOT_TIMEOUT:-900}
+ACTIVATE_TIMEOUT=${ACTIVATE_TIMEOUT:-300}
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+REPO_DIR=$(cd "${SCRIPT_DIR}/.." && pwd)
+BASE=$(mktemp -d)
+FAILURES=0
+
+cleanup() {
+  ${DOCKER} rm -f "${OH}" "${FIX}" >/dev/null 2>&1 || true
+  ${DOCKER} network rm "${NET}" >/dev/null 2>&1 || true
+  rm -rf "${BASE}"
+}
+trap cleanup EXIT
+
+step() { printf '\n=== %s\n' "$*"; }
+pass() { printf 'PASS %s\n' "$*"; }
+fail() { printf 'FAIL %s\n' "$*" >&2; FAILURES=$((FAILURES + 1)); }
+
+check_contains() { # file pattern description
+  if grep -qa -- "$2" "$1"; then pass "$3"; else fail "$3 (pattern not found: $2)"; fi
+}
+
+wait_for_log() { # pattern timeout description
+  local pattern=$1 timeout=$2 description=$3 waited=0
+  while [ "${waited}" -lt "${timeout}" ]; do
+    if grep -qa -- "${pattern}" "${BASE}/userdata/logs/openhab.log" 2>/dev/null; then
+      pass "${description} (after ${waited}s)"
+      return 0
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+  fail "${description} (timed out after ${timeout}s)"
+  return 1
+}
+
+count_log() { grep -ac -- "$1" "${BASE}/userdata/logs/openhab.log" 2>/dev/null || true; }
+
+command -v "${DOCKER}" >/dev/null 2>&1 || { echo "docker is required" >&2; exit 2; }
+[ -f "${BUNDLE}" ] || { echo "bundle not found: ${BUNDLE}" >&2; exit 2; }
+
+step "preparing a throw-away openHAB home"
+mkdir -p "${BASE}/conf/services" "${BASE}/conf/things" "${BASE}/addons" "${BASE}/userdata"
+chmod -R 0777 "${BASE}"
+
+# A standard binding that pulls JUPnP in, installed the normal way at boot.
+cat > "${BASE}/conf/services/addons.cfg" <<'CFG'
+package =
+binding = upnpcontrol
+core-config-discovery-addon = upnp
+CFG
+
+cat > "${BASE}/conf/services/${PID}.cfg" <<CFG
+devices=${UDN}|http://${FIX}:8080/rootDesc.xml
+refreshIntervalSeconds=20
+registryTtlSeconds=60
+maxBackoffSeconds=60
+failureThreshold=2
+connectTimeoutMillis=2000
+readTimeoutMillis=3000
+CFG
+
+cp "${BUNDLE}" "${BASE}/addons/"
+echo "bundle: $(basename "${BUNDLE}")"
+echo "config PID: ${PID}"
+
+step "starting the device fixture"
+${DOCKER} network create "${NET}" >/dev/null
+${DOCKER} run -d --name "${FIX}" --network "${NET}" \
+  -v "${REPO_DIR}/test/fixture.py:/fixture.py:ro" \
+  "${FIXTURE_IMAGE}" python3 /fixture.py --port 8080 >/dev/null
+for _ in $(seq 1 30); do
+  if ${DOCKER} logs "${FIX}" 2>&1 | grep -q "fixture listening"; then break; fi
+  sleep 1
+done
+if ${DOCKER} logs "${FIX}" 2>&1 | grep -q "fixture listening"; then
+  pass "fixture is serving the descriptor"
+else
+  fail "fixture did not start"
+  echo "--- fixture log"
+  ${DOCKER} logs "${FIX}" 2>&1 || true
+  exit 1
+fi
+
+step "starting openHAB ${IMAGE}"
+${DOCKER} run -d --name "${OH}" --network "${NET}" \
+  -v "${BASE}/conf:/openhab/conf" \
+  -v "${BASE}/userdata:/openhab/userdata" \
+  -v "${BASE}/addons:/openhab/addons" \
+  "${IMAGE}" >/dev/null
+
+step "waiting for openHAB to boot (max ${BOOT_TIMEOUT}s)"
+wait_for_log "Rule engine started" "${BOOT_TIMEOUT}" "openHAB started"
+
+step "asserting the bundle loaded and activated by itself"
+wait_for_log "Static UPnP registrar started with 1 device(s)" "${ACTIVATE_TIMEOUT}" \
+  "registrar activated without any manual step"
+wait_for_log "Registering static UPnP device ${UDN}" "${ACTIVATE_TIMEOUT}" \
+  "device registered from the configured descriptor URL"
+check_contains "${BASE}/userdata/logs/openhab.log" \
+  "Static UPnP device ${UDN} is available at" "device reported available"
+
+step "asserting the descriptor was really fetched from the fixture"
+STATS=$(${DOCKER} run --rm --network "${NET}" "${CURL_IMAGE}" -sf "http://${FIX}:8080/_stats" || true)
+echo "${STATS}"
+case "${STATS}" in
+  *descriptor*) pass "fixture counted descriptor requests" ;;
+  *) fail "fixture stats did not report descriptor requests" ;;
+esac
+
+step "asserting no resolution or activation errors"
+if grep -qa "Could not resolve module: ${PID}" "${BASE}/userdata/logs/openhab.log"; then
+  fail "the bundle did not resolve"
+else
+  pass "bundle resolved"
+fi
+if grep -qa "Static UPnP registrar is disabled because its configuration is invalid" \
+    "${BASE}/userdata/logs/openhab.log"; then
+  fail "configuration was rejected"
+else
+  pass "configuration accepted"
+fi
+
+step "waiting for one renewal cycle (refreshIntervalSeconds=20, registryTtlSeconds=60)"
+sleep 65
+STATS2=$(${DOCKER} run --rm --network "${NET}" "${CURL_IMAGE}" -sf "http://${FIX}:8080/_stats" || true)
+echo "${STATS2}"
+if grep -qa "Static UPnP registrar stopped" "${BASE}/userdata/logs/openhab.log"; then
+  fail "the registrar stopped during the run"
+else
+  pass "registrar stayed active across the TTL window"
+fi
+
+step "restarting the openHAB container (recovery)"
+${DOCKER} restart "${OH}" >/dev/null
+sleep 10
+wait_for_log "Rule engine started" "${BOOT_TIMEOUT}" "openHAB restarted"
+wait_for_log "Static UPnP registrar started with 1 device(s)" "${ACTIVATE_TIMEOUT}" \
+  "registrar recovered without any manual step"
+ACTIVATIONS=$(count_log "Static UPnP registrar started with 1 device(s)")
+if [ "${ACTIVATIONS:-0}" -ge 2 ]; then
+  pass "registrar activated again after the restart (${ACTIVATIONS} activations)"
+else
+  fail "expected at least 2 activations, saw ${ACTIVATIONS:-0}"
+fi
+
+step "collecting evidence"
+echo "--- registrar log lines"
+grep -a -i "upnp.registrar\|Static UPnP" "${BASE}/userdata/logs/openhab.log" | tail -20 || true
+echo "--- container status"
+${DOCKER} ps --filter "name=${OH}" --format '{{.Names}} {{.Status}}'
+
+printf '\n'
+if [ "${FAILURES}" -eq 0 ]; then
+  echo "RESULT: PASS"
+  exit 0
+fi
+echo "RESULT: FAIL (${FAILURES} failing checks)"
+exit 1

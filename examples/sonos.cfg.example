@@ -1,0 +1,29 @@
+# Static UPnP registrar - Sonos example
+#
+# Install as: $OPENHAB_CONF/services/com.metiq.openhab.upnp.registrar.cfg
+#
+# The addresses and UDNs below are EXAMPLES. Replace them with your own.
+# Every player needs a DHCP reservation; the extension uses fixed addresses.
+#
+# Sonos descriptor URL: http://<ip>:1400/xml/device_description.xml
+# Get a player's UDN with:
+#   curl -s http://192.0.2.11:1400/xml/device_description.xml | grep -o '<UDN>[^<]*</UDN>' | head -1
+
+devices=RINCON_00000000000001400|http://192.0.2.11:1400/xml/device_description.xml
+devices=RINCON_00000000000002400|http://192.0.2.12:1400/xml/device_description.xml
+devices=RINCON_00000000000003400|http://192.0.2.13:1400/xml/device_description.xml
+
+# A stereo pair: both players have their own UDN and must be listed.
+# The "invisible" pair member never announces itself, so it can only be registered here.
+devices=RINCON_00000000000004400|http://192.0.2.14:1400/xml/device_description.xml
+devices=RINCON_00000000000005400|http://192.0.2.15:1400/xml/device_description.xml
+
+# Renewal: 60 s -> a healthy player is renewed five times per 300 s lifetime.
+refreshIntervalSeconds=60
+registryTtlSeconds=300
+maxBackoffSeconds=300
+failureThreshold=2
+
+# Sonos answers descriptors quickly; short timeouts fail fast when a player is off.
+connectTimeoutMillis=3000
+readTimeoutMillis=5000

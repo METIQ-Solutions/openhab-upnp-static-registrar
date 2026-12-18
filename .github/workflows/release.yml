@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to publish (for example v1.1.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Resolve the release tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "TAG=${{ inputs.tag }}" >> "$GITHUB_ENV"
+          else
+            echo "TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Verify the tag matches the project version
+        run: |
+          VERSION=$(./mvnw -B -q help:evaluate -Dexpression=project.version -DforceStdout)
+          echo "project version: $VERSION, tag: $TAG"
+          if [ "v${VERSION}" != "$TAG" ]; then
+            echo "tag $TAG does not match project version $VERSION"; exit 1
+          fi
+
+      - name: Build and test
+        run: ./mvnw -B clean verify
+
+      - name: Compute checksums
+        run: |
+          JAR=$(ls target/openhab-upnp-static-registrar-*.jar | grep -v -- '-sources' | head -1)
+          echo "BUNDLE=$JAR" >> "$GITHUB_ENV"
+          ( cd target && sha256sum openhab-upnp-static-registrar-*.jar > SHA256SUMS )
+          cat target/SHA256SUMS
+
+      - name: Extract release notes from the changelog
+        run: |
+          awk '/^## \[/ { c++ } c == 1' CHANGELOG.md > RELEASE_NOTES.md
+          printf '\n## Supported versions\n\n' >> RELEASE_NOTES.md
+          printf -- '- openHAB: 5.2.x (verified with 5.2.4)\n' >> RELEASE_NOTES.md
+          printf -- '- JUPnP: 3.0.4 (bundle imports the range [3.0,5))\n' >> RELEASE_NOTES.md
+          printf -- '- openHAB 5.3.x / JUPnP 4: expected, **not verified**\n\n' >> RELEASE_NOTES.md
+          printf 'Installation, configuration and troubleshooting: [docs/usage.md](https://github.com/%s/blob/%s/docs/usage.md)\n' "$GITHUB_REPOSITORY" "$TAG" >> RELEASE_NOTES.md
+          echo "--- release notes ---"
+          cat RELEASE_NOTES.md
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --notes-file RELEASE_NOTES.md \
+            --verify-tag \
+            "$BUNDLE" \
+            target/SHA256SUMS
