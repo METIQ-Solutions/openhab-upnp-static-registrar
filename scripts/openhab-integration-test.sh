@@ -222,11 +222,14 @@ wait_for_log "Registering static UPnP device ${UDN}" "${ACTIVATE_TIMEOUT}" \
   "device registered from the configured descriptor URL" "$((BEFORE_RESTART + 1))"
 check_contains "Static UPnP device ${UDN} is available at" "device reported available"
 
+# The only activation line the log can contain is the one written after the restart:
+# the first boot activated before the logger was raised. That makes this a strict
+# recovery check rather than a repeat of the initial start-up.
 ACTIVATIONS=$(grep -ac "Static UPnP registrar started with 1 device(s)" "${LOG}" 2>/dev/null || echo 0)
-if [ "${ACTIVATIONS:-0}" -ge 2 ]; then
-  pass "registrar activated once per boot (${ACTIVATIONS} activations)"
+if [ "${ACTIVATIONS:-0}" -eq 1 ]; then
+  pass "exactly one activation line, written after the restart"
 else
-  fail "expected an activation per boot, saw ${ACTIVATIONS:-0}"
+  fail "expected one post-restart activation line, saw ${ACTIVATIONS:-0}"
 fi
 
 if grep -qa "Could not resolve module: ${PID}" "${LOG}"; then
