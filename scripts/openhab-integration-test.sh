@@ -67,10 +67,10 @@ check_contains() { # pattern description
   if grep -qa -- "$1" "${LOG}" 2>/dev/null; then pass "$2"; else fail "$2 (pattern not found: $1)"; fi
 }
 
-wait_for_log() { # pattern timeout description
-  local pattern=$1 timeout=$2 description=$3 waited=0
+wait_for_log() { # pattern timeout description [from_line]
+  local pattern=$1 timeout=$2 description=$3 from=${4:-1} waited=0
   while [ "${waited}" -lt "${timeout}" ]; do
-    if grep -qa -- "${pattern}" "${LOG}" 2>/dev/null; then
+    if tail -n +"${from}" "${LOG}" 2>/dev/null | grep -qa -- "${pattern}"; then
       pass "${description} (after ${waited}s)"
       return 0
     fi
@@ -208,17 +208,26 @@ else
 fi
 
 step "restarting the container (documented install step, and the recovery check)"
+BEFORE_RESTART=$(wc -l < "${LOG}" 2>/dev/null || echo 0)
 ${DOCKER} restart "${OH}" >/dev/null
 sleep 10
-wait_for_log "Rule engine started" "${BOOT_TIMEOUT}" "openHAB restarted"
+wait_for_log "Rule engine started" "${BOOT_TIMEOUT}" "openHAB restarted" "$((BEFORE_RESTART + 1))"
 wait_for_file "${BASE}/userdata/etc/org.jupnp.cfg" "${JUPNP_TIMEOUT}" "JUPnP is available after the restart"
 
-step "asserting activation and registration"
+step "asserting activation and registration after the restart"
+# Only lines written after the restart count: the log survives the restart in userdata.
 wait_for_log "Static UPnP registrar started with 1 device(s)" "${ACTIVATE_TIMEOUT}" \
-  "registrar activated without any manual step"
+  "registrar activated without any manual step" "$((BEFORE_RESTART + 1))"
 wait_for_log "Registering static UPnP device ${UDN}" "${ACTIVATE_TIMEOUT}" \
-  "device registered from the configured descriptor URL"
+  "device registered from the configured descriptor URL" "$((BEFORE_RESTART + 1))"
 check_contains "Static UPnP device ${UDN} is available at" "device reported available"
+
+ACTIVATIONS=$(grep -ac "Static UPnP registrar started with 1 device(s)" "${LOG}" 2>/dev/null || echo 0)
+if [ "${ACTIVATIONS:-0}" -ge 2 ]; then
+  pass "registrar activated once per boot (${ACTIVATIONS} activations)"
+else
+  fail "expected an activation per boot, saw ${ACTIVATIONS:-0}"
+fi
 
 if grep -qa "Could not resolve module: ${PID}" "${LOG}"; then
   fail "the bundle did not resolve"
