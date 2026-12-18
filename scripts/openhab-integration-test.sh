@@ -81,6 +81,29 @@ wait_for_log() { # pattern timeout description [from_line]
   return 0
 }
 
+# openHAB rotates openhab.log when it starts, so line offsets mean nothing across a
+# restart. Compare the log's own timestamps instead (the container runs in UTC).
+log_since() { # timestamp
+  awk -v ts="$1" '
+    match($0, /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) {
+      if (substr($0, RSTART, 19) >= ts) print
+    }' "${LOG}" 2>/dev/null || true
+}
+
+wait_for_log_since() { # pattern timeout description since_timestamp
+  local pattern=$1 timeout=$2 description=$3 since=$4 waited=0
+  while [ "${waited}" -lt "${timeout}" ]; do
+    if log_since "${since}" | grep -qa -- "${pattern}"; then
+      pass "${description} (after ${waited}s)"
+      return 0
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+  fail "${description} (timed out after ${timeout}s)"
+  return 0
+}
+
 wait_for_file() { # path timeout description
   local path=$1 timeout=$2 description=$3 waited=0
   while [ "${waited}" -lt "${timeout}" ]; do
@@ -208,29 +231,21 @@ else
 fi
 
 step "restarting the container (documented install step, and the recovery check)"
-BEFORE_RESTART=$(wc -l < "${LOG}" 2>/dev/null || echo 0)
+RESTART_TS=$(date -u '+%Y-%m-%d %H:%M:%S')
 ${DOCKER} restart "${OH}" >/dev/null
 sleep 10
-wait_for_log "Rule engine started" "${BOOT_TIMEOUT}" "openHAB restarted" "$((BEFORE_RESTART + 1))"
+wait_for_log_since "Rule engine started" "${BOOT_TIMEOUT}" "openHAB restarted" "${RESTART_TS}"
 wait_for_file "${BASE}/userdata/etc/org.jupnp.cfg" "${JUPNP_TIMEOUT}" "JUPnP is available after the restart"
 
 step "asserting activation and registration after the restart"
-# Only lines written after the restart count: the log survives the restart in userdata.
-wait_for_log "Static UPnP registrar started with 1 device(s)" "${ACTIVATE_TIMEOUT}" \
-  "registrar activated without any manual step" "$((BEFORE_RESTART + 1))"
-wait_for_log "Registering static UPnP device ${UDN}" "${ACTIVATE_TIMEOUT}" \
-  "device registered from the configured descriptor URL" "$((BEFORE_RESTART + 1))"
-check_contains "Static UPnP device ${UDN} is available at" "device reported available"
-
-# The only activation line the log can contain is the one written after the restart:
-# the first boot activated before the logger was raised. That makes this a strict
-# recovery check rather than a repeat of the initial start-up.
-ACTIVATIONS=$(grep -ac "Static UPnP registrar started with 1 device(s)" "${LOG}" 2>/dev/null || echo 0)
-if [ "${ACTIVATIONS:-0}" -eq 1 ]; then
-  pass "exactly one activation line, written after the restart"
-else
-  fail "expected one post-restart activation line, saw ${ACTIVATIONS:-0}"
-fi
+# Everything here must be written after RESTART_TS: the first boot activated before
+# the logger was raised, so only the post-restart lines are meaningful evidence.
+wait_for_log_since "Static UPnP registrar started with 1 device(s)" "${ACTIVATE_TIMEOUT}" \
+  "registrar activated without any manual step" "${RESTART_TS}"
+wait_for_log_since "Registering static UPnP device ${UDN}" "${ACTIVATE_TIMEOUT}" \
+  "device registered from the configured descriptor URL" "${RESTART_TS}"
+wait_for_log_since "Static UPnP device ${UDN} is available at" "${ACTIVATE_TIMEOUT}" \
+  "device reported available" "${RESTART_TS}"
 
 if grep -qa "Could not resolve module: ${PID}" "${LOG}"; then
   fail "the bundle did not resolve"
