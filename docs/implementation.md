@@ -303,8 +303,9 @@ When a new JUPnP major appears:
 ```
 
 Requirements: JDK 21+ and Maven 3.9+ (the wrapper provides Maven). The build is **reproducible**:
-`project.build.outputTimestamp` is fixed, so two clean builds of the same source produce
-byte-identical JARs (checked in CI).
+`project.build.outputTimestamp` is fixed, so two clean builds of the same source on the same
+JDK produce byte-identical JARs (checked in CI on every change). Different JDKs produce
+different bytes, so compare artifacts that were built with the same toolchain.
 
 The `bnd-maven-plugin` generates the manifest, the DS descriptor and the metatype from the
 annotations. `-dsannotations: *` is mandatory — with `true` bnd silently produces **no** component

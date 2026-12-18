@@ -54,10 +54,25 @@ jobs:
           ( cd target && sha256sum openhab-upnp-static-registrar-*.jar > SHA256SUMS )
           cat target/SHA256SUMS
 
-      - name: Extract release notes from the changelog
+      - name: Extract the release notes for this version
         run: |
-          awk '/^## \[/ { c++ } c == 1' CHANGELOG.md > RELEASE_NOTES.md
-          printf '\n## Supported versions\n\n' >> RELEASE_NOTES.md
+          VERSION=${TAG#v}
+          # Take only the section for this version, not the first section in the file.
+          awk -v heading="## [${VERSION}]" '
+            index($0, heading) == 1 { inside = 1 }
+            inside && /^## \[/ && index($0, heading) != 1 { exit }
+            inside { print }
+          ' CHANGELOG.md > RELEASE_NOTES.md
+          if [ ! -s RELEASE_NOTES.md ]; then
+            echo "no changelog section for ${VERSION}; falling back to the commit list"
+            git log --oneline "$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo HEAD)"..HEAD \
+              | sed 's/^/- /' > RELEASE_NOTES.md
+          fi
+          printf '\n## Artifacts\n\n' >> RELEASE_NOTES.md
+          printf -- '- `openhab-upnp-static-registrar-%s.jar` - the OSGi bundle to install\n' "$VERSION" >> RELEASE_NOTES.md
+          printf -- '- `openhab-upnp-static-registrar-%s-sources.jar` - sources, for audit\n' "$VERSION" >> RELEASE_NOTES.md
+          printf -- '- `SHA256SUMS` - checksums for both, verify with `sha256sum -c SHA256SUMS`\n\n' >> RELEASE_NOTES.md
+          printf '## Supported versions\n\n' >> RELEASE_NOTES.md
           printf -- '- openHAB: 5.2.x (verified with 5.2.4)\n' >> RELEASE_NOTES.md
           printf -- '- JUPnP: 3.0.4 (bundle imports the range [3.0,5))\n' >> RELEASE_NOTES.md
           printf -- '- openHAB 5.3.x / JUPnP 4: expected, **not verified**\n\n' >> RELEASE_NOTES.md
@@ -74,4 +89,5 @@ jobs:
             --notes-file RELEASE_NOTES.md \
             --verify-tag \
             "$BUNDLE" \
+            target/openhab-upnp-static-registrar-*-sources.jar \
             target/SHA256SUMS
