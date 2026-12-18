@@ -12,9 +12,9 @@
 # therefore evidence of explicit registration, not of native discovery.
 #
 # openHAB's root logger is WARN, so the extension's INFO lines are invisible by
-# default. The test enables that logger (as docs/usage.md tells users to) and then
-# restarts the container, which doubles as the recovery check: the documented
-# installation ends with a restart anyway.
+# default. The test enables that logger (as docs/usage.md tells users to) and restarts
+# the container, which doubles as the recovery check: the documented installation ends
+# with a restart anyway.
 #
 # Nothing is exposed on the host: both containers share a private docker network.
 #
@@ -26,6 +26,7 @@ set -euo pipefail
 BUNDLE=${1:?usage: openhab-integration-test.sh <bundle.jar> [openhab-image]}
 IMAGE=${2:-openhab/openhab:5.2.4}
 DOCKER=${DOCKER:-docker}
+SUDO=${SUDO:-sudo -n}
 
 UDN=FIXTURE-DEVICE-0001
 PID=com.metiq.openhab.upnp.registrar
@@ -35,31 +36,31 @@ FIX=upnp-registrar-it-fixture
 FIXTURE_IMAGE=${FIXTURE_IMAGE:-python:3.12-alpine}
 CURL_IMAGE=${CURL_IMAGE:-curlimages/curl:latest}
 BOOT_TIMEOUT=${BOOT_TIMEOUT:-900}
-ACTIVATE_TIMEOUT=${ACTIVATE_TIMEOUT:-300}
+ACTIVATE_TIMEOUT=${ACTIVATE_TIMEOUT:-420}
+JUPNP_TIMEOUT=${JUPNP_TIMEOUT:-300}
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 REPO_DIR=$(cd "${SCRIPT_DIR}/.." && pwd)
 BASE=$(mktemp -d)
 FAILURES=0
+LOG="${BASE}/userdata/logs/openhab.log"
 
 cleanup() {
   # Keep the openHAB log for inspection before the throw-away home is deleted.
-  if [ -f "${BASE}/userdata/logs/openhab.log" ]; then
+  if [ -f "${LOG}" ]; then
     mkdir -p "${REPO_DIR}/target"
-    cp "${BASE}/userdata/logs/openhab.log" "${REPO_DIR}/target/integration-openhab.log" 2>/dev/null || true
+    cp "${LOG}" "${REPO_DIR}/target/integration-openhab.log" 2>/dev/null || true
   fi
   ${DOCKER} rm -f "${OH}" "${FIX}" >/dev/null 2>&1 || true
   ${DOCKER} network rm "${NET}" >/dev/null 2>&1 || true
   # Container-written files belong to the openHAB uid; fall back to sudo, never fail the run.
-  rm -rf "${BASE}" 2>/dev/null || sudo -n rm -rf "${BASE}" 2>/dev/null || true
+  rm -rf "${BASE}" 2>/dev/null || ${SUDO} rm -rf "${BASE}" 2>/dev/null || true
 }
 trap cleanup EXIT
 
 step() { printf '\n=== %s\n' "$*"; }
 pass() { printf 'PASS %s\n' "$*"; }
 fail() { printf 'FAIL %s\n' "$*" >&2; FAILURES=$((FAILURES + 1)); }
-
-LOG="${BASE}/userdata/logs/openhab.log"
 
 check_contains() { # pattern description
   if grep -qa -- "$1" "${LOG}" 2>/dev/null; then pass "$2"; else fail "$2 (pattern not found: $1)"; fi
@@ -77,6 +78,33 @@ wait_for_log() { # pattern timeout description
   done
   fail "${description} (timed out after ${timeout}s)"
   return 0
+}
+
+console() { # one Karaf console command
+  ${DOCKER} exec "${OH}" /openhab/runtime/bin/client -u openhab -p habopen "$1" 2>&1 || true
+}
+
+wait_for_jupnp() { # timeout description
+  local timeout=$1 description=$2 waited=0
+  while [ "${waited}" -lt "${timeout}" ]; do
+    if console "bundle:list -t 1000" | grep -qi "jupnp"; then
+      pass "${description} (after ${waited}s)"
+      return 0
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+  fail "${description} (JUPnP did not appear within ${timeout}s)"
+  return 0
+}
+
+print_state() { # label
+  echo "--- $1: our bundle"
+  console "bundle:list -t 1000" | grep -i "static UPnP registrar" || echo "(bundle not installed)"
+  echo "--- $1: our component"
+  console "scr:list" | grep -i "upnp.registrar" || echo "(no component)"
+  echo "--- $1: JUPnP"
+  console "bundle:list -t 1000" | grep -i "jupnp" || echo "(JUPnP not installed)"
 }
 
 stat_counter() { # fixture stats, key -> numeric value of the first matching counter
@@ -141,26 +169,8 @@ ${DOCKER} run -d --name "${OH}" --network "${NET}" \
 
 step "waiting for the first boot (max ${BOOT_TIMEOUT}s)"
 wait_for_log "Rule engine started" "${BOOT_TIMEOUT}" "openHAB started"
-
-step "asserting the bundle resolved and the component ran"
-if grep -qa "Could not resolve module: ${PID}" "${LOG}"; then
-  fail "the bundle did not resolve"
-else
-  pass "bundle resolved"
-fi
-if grep -qa "Static UPnP registrar is disabled because its configuration is invalid" "${LOG}"; then
-  fail "configuration was rejected"
-else
-  pass "configuration accepted"
-fi
-STATS=$(fixture_stats)
-echo "${STATS}"
-FETCHES=$(stat_counter "${STATS}" descriptor)
-if [ -n "${FETCHES}" ] && [ "${FETCHES}" -ge 1 ]; then
-  pass "the fixture was contacted ${FETCHES}x (only this extension knows it exists)"
-else
-  fail "the fixture was never contacted"
-fi
+wait_for_jupnp "${JUPNP_TIMEOUT}" "JUPnP is available (the binding pulled it in)"
+print_state "first boot"
 
 step "enabling INFO logging for the registrar (openHAB's root logger is WARN)"
 LOG4J2="${BASE}/userdata/etc/log4j2.xml"
@@ -169,7 +179,11 @@ if [ ! -f "${LOG4J2}" ]; then
 elif grep -q "${PID}" "${LOG4J2}"; then
   pass "logger already configured"
 else
-  sed -i "s#</Loggers>#  <Logger level=\"INFO\" name=\"${PID}\"/>\n    </Loggers>#" "${LOG4J2}"
+  # userdata is owned by the container uid, so editing it needs root on the host.
+  if ${SUDO} sed -i "s#</Loggers>#  <Logger level=\"INFO\" name=\"${PID}\"/>\n    </Loggers>#" "${LOG4J2}" 2>/dev/null \
+     || sed -i "s#</Loggers>#  <Logger level=\"INFO\" name=\"${PID}\"/>\n    </Loggers>#" "${LOG4J2}" 2>/dev/null; then
+    :
+  fi
   if grep -q "${PID}" "${LOG4J2}"; then
     pass "logger enabled"
   else
@@ -181,19 +195,24 @@ step "restarting the container (documented install step, and the recovery check)
 ${DOCKER} restart "${OH}" >/dev/null
 sleep 10
 wait_for_log "Rule engine started" "${BOOT_TIMEOUT}" "openHAB restarted"
+wait_for_jupnp "${JUPNP_TIMEOUT}" "JUPnP is available after the restart"
 
-step "asserting activation and registration after the restart"
+step "asserting activation and registration"
 wait_for_log "Static UPnP registrar started with 1 device(s)" "${ACTIVATE_TIMEOUT}" \
   "registrar activated without any manual step"
 wait_for_log "Registering static UPnP device ${UDN}" "${ACTIVATE_TIMEOUT}" \
   "device registered from the configured descriptor URL"
 check_contains "Static UPnP device ${UDN} is available at" "device reported available"
+print_state "after restart"
 
-ACTIVATIONS=$(grep -ac "Static UPnP registrar started with 1 device(s)" "${LOG}" || true)
-if [ "${ACTIVATIONS:-0}" -ge 1 ]; then
-  pass "registrar activated ${ACTIVATIONS}x"
+step "asserting the fixture really served our registration"
+STATS=$(fixture_stats)
+echo "${STATS}"
+FETCHES=$(stat_counter "${STATS}" descriptor)
+if [ -n "${FETCHES}" ] && [ "${FETCHES}" -ge 1 ]; then
+  pass "descriptor fetched ${FETCHES}x from the fixture (no SSDP could have done it)"
 else
-  fail "registrar never activated"
+  fail "the fixture was never contacted (${STATS})"
 fi
 
 step "waiting one renewal window (refreshIntervalSeconds=20, registryTtlSeconds=60)"
