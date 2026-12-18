@@ -39,24 +39,35 @@ jobs:
           echo "BUNDLE=$JAR" >> "$GITHUB_ENV"
           echo "bundle: $JAR"
 
+      - name: Unfold the bundle manifest
+        if: matrix.java == '21'
+        run: |
+          # JAR manifests wrap headers at 72 bytes; a continuation line starts with one
+          # space. Unfold them so header assertions can be anchored to a real line.
+          unzip -p "$BUNDLE" META-INF/MANIFEST.MF | tr -d '\r' \
+            | awk '{ if (substr($0,1,1) == " ") { buf = buf substr($0,2) }
+                     else { if (buf != "") print buf; buf = $0 } }
+                   END { if (buf != "") print buf }' > /tmp/manifest.mf
+          echo "--- unfolded manifest"; cat /tmp/manifest.mf
+
       - name: OSGi manifest is valid
         if: matrix.java == '21'
         run: |
-          unzip -p "$BUNDLE" META-INF/MANIFEST.MF > /tmp/manifest.mf
           grep -q '^Bundle-ManifestVersion: 2' /tmp/manifest.mf
           grep -q '^Bundle-SymbolicName: com.metiq.openhab.upnp.registrar' /tmp/manifest.mf
           grep -qE '^Bundle-Version: [0-9]+\.[0-9]+\.[0-9]+' /tmp/manifest.mf
           grep -q '^Bundle-License: EPL-2.0' /tmp/manifest.mf
           grep -q 'osgi.extender;filter:="(&(osgi.extender=osgi.component)' /tmp/manifest.mf
+          grep -q 'osgi.ee;filter:="(&(osgi.ee=JavaSE)(version=21))"' /tmp/manifest.mf
           echo "manifest OK"
 
       - name: Declarative Services descriptor is present
         if: matrix.java == '21'
         run: |
-          unzip -p "$BUNDLE" META-INF/MANIFEST.MF > /tmp/manifest.mf
-          # The regression this guards: with -dsannotations: true bnd emits no descriptor at all.
+          # The regression this guards: with -dsannotations: true bnd emits no descriptor at all,
+          # the bundle starts, and nothing ever activates.
           grep -q '^Service-Component: OSGI-INF/' /tmp/manifest.mf
-          COMPONENT=$(sed -n 's/^Service-Component: //p' /tmp/manifest.mf | tr -d '\r' | cut -d';' -f1 | cut -d, -f1)
+          COMPONENT=$(sed -n 's/^Service-Component: //p' /tmp/manifest.mf | cut -d';' -f1 | cut -d, -f1)
           echo "component descriptor: $COMPONENT"
           unzip -p "$BUNDLE" "$COMPONENT" > /tmp/component.xml
           grep -q 'com.metiq.openhab.upnp.registrar.UpnpRegistrarComponent' /tmp/component.xml
@@ -67,13 +78,15 @@ jobs:
       - name: JUPnP is imported, not embedded
         if: matrix.java == '21'
         run: |
-          unzip -p "$BUNDLE" META-INF/MANIFEST.MF > /tmp/manifest.mf
           grep -q 'org.jupnp;version="\[3.0,5)"' /tmp/manifest.mf
-          if grep -q 'resolution:=optional' /tmp/manifest.mf | grep -q 'org.jupnp'; then
+          if grep -o 'org\.jupnp[^,]*' /tmp/manifest.mf | grep -q 'resolution:=optional'; then
             echo "org.jupnp must be a required import"; exit 1
           fi
           if unzip -l "$BUNDLE" | grep -E ' (org/jupnp|org/slf4j|org/eclipse/jetty|javax/servlet)/'; then
             echo "third-party classes must not be bundled"; exit 1
+          fi
+          if unzip -p "$BUNDLE" META-INF/MANIFEST.MF | grep -qE '^(Embed-Dependency|Embedded-Artifacts):'; then
+            echo "the bundle must not embed dependencies"; exit 1
           fi
           echo "no embedded third-party classes"
 
@@ -126,7 +139,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: integration-logs
-          path: |
-            /tmp/tmp.*/userdata/logs/openhab.log
+          path: target/integration-openhab.log
           if-no-files-found: ignore
           retention-days: 7

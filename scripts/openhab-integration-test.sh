@@ -37,6 +37,11 @@ BASE=$(mktemp -d)
 FAILURES=0
 
 cleanup() {
+  # Keep the openHAB log for inspection before the throw-away home is deleted.
+  if [ -f "${BASE}/userdata/logs/openhab.log" ]; then
+    mkdir -p "${REPO_DIR}/target"
+    cp "${BASE}/userdata/logs/openhab.log" "${REPO_DIR}/target/integration-openhab.log" 2>/dev/null || true
+  fi
   ${DOCKER} rm -f "${OH}" "${FIX}" >/dev/null 2>&1 || true
   ${DOCKER} network rm "${NET}" >/dev/null 2>&1 || true
   rm -rf "${BASE}"
@@ -121,13 +126,13 @@ ${DOCKER} run -d --name "${OH}" --network "${NET}" \
   "${IMAGE}" >/dev/null
 
 step "waiting for openHAB to boot (max ${BOOT_TIMEOUT}s)"
-wait_for_log "Rule engine started" "${BOOT_TIMEOUT}" "openHAB started"
+wait_for_log "Rule engine started" "${BOOT_TIMEOUT}" "openHAB started" || true
 
 step "asserting the bundle loaded and activated by itself"
 wait_for_log "Static UPnP registrar started with 1 device(s)" "${ACTIVATE_TIMEOUT}" \
-  "registrar activated without any manual step"
+  "registrar activated without any manual step" || true
 wait_for_log "Registering static UPnP device ${UDN}" "${ACTIVATE_TIMEOUT}" \
-  "device registered from the configured descriptor URL"
+  "device registered from the configured descriptor URL" || true
 check_contains "${BASE}/userdata/logs/openhab.log" \
   "Static UPnP device ${UDN} is available at" "device reported available"
 
@@ -165,9 +170,9 @@ fi
 step "restarting the openHAB container (recovery)"
 ${DOCKER} restart "${OH}" >/dev/null
 sleep 10
-wait_for_log "Rule engine started" "${BOOT_TIMEOUT}" "openHAB restarted"
+wait_for_log "Rule engine started" "${BOOT_TIMEOUT}" "openHAB restarted" || true
 wait_for_log "Static UPnP registrar started with 1 device(s)" "${ACTIVATE_TIMEOUT}" \
-  "registrar recovered without any manual step"
+  "registrar recovered without any manual step" || true
 ACTIVATIONS=$(count_log "Static UPnP registrar started with 1 device(s)")
 if [ "${ACTIVATIONS:-0}" -ge 2 ]; then
   pass "registrar activated again after the restart (${ACTIVATIONS} activations)"
